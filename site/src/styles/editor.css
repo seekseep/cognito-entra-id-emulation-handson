@@ -640,3 +640,18 @@ html.has-editor-fullscreen .main-pane {
   color: var(--sl-color-gray-4);
   user-select: none;
 }
+
+/* ::tree のエディタ（プロジェクト全体）。ファイルが多いので、枠の高さを決めて、
+   ツリーとコードをそれぞれの中でスクロールさせる。ツリーは名前が切れにくいよう少し広げる。
+   全画面のときは、上の .is-fullscreen の決まりに任せる。 */
+@media (min-width: 641px) {
+  .editor--tree:not(.is-fullscreen) .editor__body {
+    grid-template-columns: minmax(180px, 260px) 1fr;
+    height: 34rem;
+  }
+  .editor--tree:not(.is-fullscreen) .editor__files,
+  .editor--tree:not(.is-fullscreen) .editor__code {
+    min-height: 0;
+    overflow: auto;
+  }
+}

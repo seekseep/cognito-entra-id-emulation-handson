@@ -1,5 +1,5 @@
-import os, sys
-sys.path.insert(0, os.path.expanduser("~/.claude/skills/genfig"))
+import pathlib, sys
+sys.path.insert(0, str(next(p / ".claude/skills/genfig" for p in pathlib.Path(__file__).resolve().parents if (p / ".claude/skills/genfig").is_dir())))
 from genfig import Canvas
 # User Pool の中にユーザー、外からアプリ（CONTAINER）
 c = Canvas(760, 300)
