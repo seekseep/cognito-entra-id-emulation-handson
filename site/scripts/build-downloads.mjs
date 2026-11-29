@@ -6,19 +6,15 @@
  *
  * ── A. example 方式（静的ブラウザアプリ。`<lec>/example/index.html` を持つ）
  *   中身: example/ 配下すべて（作業ツリー直読み。git 追跡は問わない）。
- *   ZIP 内のルートフォルダは常に `game/`。どの節を解凍しても `game/` になるので、
- *   前の `game/` に上書き展開すればそのまま育てていける。
+ *   ZIP 内のルートフォルダは常に libs/naming.mjs の EXAMPLE_ZIP_ROOT（既定 `game/`。題材に合わせて変える）。
+ *   どの節を解凍しても同じ名前になるので、前の節のフォルダに上書き展開すればそのまま育てていける。
  *   加えて `example/assets/` を持つレクチャーは、素材だけの
  *   `<sec>-<lec>-assets.zip`（ルートフォルダは `assets/`）も出す。
  *
- * ── A'. Office マクロ系（`<lec>/example/vba/` か `example/gas/` を持ち、index.html は無い）
+ * ── A'. index.html の無い example/（Office マクロ系・設計書など）
  *   中身: example/ 配下すべて（data/*.xlsx・vba/*.bas・gas/*.gs）。
  *   ZIP 内のルートフォルダは `<lec>/`（節ごとに独立したフォルダとして展開する）。
  *   環境ごとの `<sec>-<lec>-excel.zip`（gas/ を除く）と `-sheets.zip`（vba/ を除く）も出す。
- *   Excel 用は、同じ名前の .xlsm（その節を終えた状態のマクロ入り）があるブックの .xlsx を入れない。
- *   スプレッドシート用は .xlsm を入れない。
- *   章の最初の節には、練習用ブック（.xlsx）だけの `<sec>-<lec>-start.zip`（その節を始める状態）も出す。
- *   本文の `./start.zip` がそれ（2 つ目以降の節は前の節の ZIP）を指す（sync-lectures.mjs）。
  *   本文のダウンロードボタンは、選んでいる環境の ZIP を指す（src/plugins/lib/platform-zip.mjs）。
  *   .bas だけは書き出し時に VBE が読める形へ変換する（convertForImport）:
  *     - 先頭に `Attribute VB_Name = "<ファイル名>"` を足す（インポート後のモジュール名）。
@@ -27,7 +23,17 @@
  *     - Shift_JIS（CP932）＋ CRLF にする。日本語版 Windows の VBE は .bas を CP932 として
  *       読むので、UTF-8 のままだとインポートした日本語が文字化けする
  *
- * ── B. 積み上げ方式（project/ から作る `<lec>/handson/` を持つ）
+ * ── B. project 方式（`<lec>/package.json`・`compose.yaml`・`apps/` のどれかを持つ。
+ *      Cloudflare 系 / Docker+Postgres 系 / NestJS などのモノレポ。判定は libs/lectures.mjs）
+ *   中身: git の追跡ファイル＋未追跡だが .gitignore されていないファイル（libs/git.mjs の lsProjectFiles）。
+ *     節を書いている途中（コミット前）でも、ZIP・::tree・::diff が作業ツリーの今の中身になる。
+ *     node_modules/ .wrangler/ dist/ .dev.vars .env *.pem/*.key、各自コピー用の wrangler.jsonc など
+ *     .gitignore 済みのものは自動で除外される。
+ *   そのうえで教材ファイル（LECTURE.md, images/, demos/, generated/。libs/naming.mjs の isLectureAsset）を除外する。
+ *   ZIP 内のルートフォルダは `<sec>-<lec>/`。どの節の ZIP を展開しても名前がぶつからない。
+ *   git 管理外（git init 前）では ls-files が失敗するので、警告して飛ばす。
+ *
+ * ── C. 積み上げ方式（project/ から作る `<lec>/handson/` を持つ。この教材の独自の形）
  *   中身: そのレクチャーを終えた時点の handson/（libs/snapshots.mjs が project/ から作るもの）。
  *   手元で動かしたときにできた node_modules・.env などは入れない（作り直したファイルだけを入れる）。
  *   ZIP 内のルートフォルダは常に `handson/`。受講者は最初に 1 度だけダウンロードし、
@@ -47,14 +53,17 @@ import { ZipArchive } from 'archiver';
 import iconv from 'iconv-lite';
 
 import { walkFiles } from './libs/fs-walk.mjs';
+import { lsProjectFiles } from './libs/git.mjs';
+import { exampleZipRootOf, listProjectLectures } from './libs/lectures.mjs';
 import {
   assetsZipBasenameFor,
   dirZipBasenameFor,
   exampleDirOf,
+  isLectureAsset,
   parseLectureRel,
   platformZipBasenameFor,
-  startZipBasenameFor,
   zipBasenameFor,
+  zipRootFor,
 } from './libs/naming.mjs';
 import { DOWNLOADS_DIR, ROOT } from './libs/paths.mjs';
 import { DOWNLOAD_RE } from './libs/handson-sentinels.mjs';
@@ -108,12 +117,10 @@ async function exists(abs) {
 // ---------------------------------------------------------------------------
 
 async function findExampleLectures() {
-  // 静的ブラウザ系は example/index.html、Office マクロ系は example/vba/ か example/gas/ が目印。
+  // example/ を持つ節はすべて配る（静的ブラウザ系・Office マクロ系・設計書など）。
   const dirs = new Set();
-  for (const pattern of ['sections/*/*/example/index.html', 'sections/*/*/example/vba', 'sections/*/*/example/gas']) {
-    for await (const rel of glob(pattern, { cwd: ROOT })) {
-      dirs.add(rel.split(path.sep).slice(0, 3).join('/'));
-    }
+  for await (const rel of glob('sections/*/*/example', { cwd: ROOT })) {
+    dirs.add(rel.split(path.sep).slice(0, 3).join('/'));
   }
   return [...dirs].sort();
 }
@@ -123,45 +130,24 @@ async function zipExample(lectureRel) {
   const exampleAbs = path.join(ROOT, ...exampleDirOf(lectureRel).split('/'));
   const files = await walkFiles(exampleAbs, { ignoreDirs: IGNORE_DIRS, ignoreNames: IGNORE_NAMES });
   const outPath = path.join(DOWNLOADS_DIR, zipBasenameFor(sec, lec));
-  // 静的ブラウザ系は前の game/ に上書き展開して育てるのでルートは常に game/。
-  // Office マクロ系は節ごとに独立したフォルダとして配る。
+  // 静的ブラウザ系は前の節のフォルダに上書き展開して育てるのでルートは常に EXAMPLE_ZIP_ROOT。
+  // それ以外（Office マクロ系など）は節ごとに独立したフォルダとして配る（libs/lectures.mjs の exampleZipRootOf）。
   const isBrowserApp = await exists(path.join(exampleAbs, 'index.html'));
-  const rootDir = isBrowserApp ? 'game' : lec;
+  const rootDir = exampleZipRootOf(lectureRel);
   const count = await zipFiles(exampleAbs, files, outPath, rootDir);
   // Office マクロ系は、環境ごとの ZIP も出す（Excel は gas/ を、スプレッドシートは vba/ を入れない）。
   if (!isBrowserApp && files.some((f) => f.startsWith('vba/') || f.startsWith('gas/'))) {
-    const hasXlsm = (f) => files.includes(f.replace(/\.xlsx$/, '.xlsm'));
-    const pick = {
-      excel: files.filter((f) => !f.startsWith('gas/') && !(f.endsWith('.xlsx') && hasXlsm(f))),
-      sheets: files.filter((f) => !f.startsWith('vba/') && !f.endsWith('.xlsm')),
-    };
-    for (const platform of ['excel', 'sheets']) {
-      await zipFiles(exampleAbs, pick[platform], path.join(DOWNLOADS_DIR, platformZipBasenameFor(sec, lec, platform)), rootDir);
+    for (const [platform, drop] of [['excel', 'gas/'], ['sheets', 'vba/']]) {
+      const picked = files.filter((f) => !f.startsWith(drop));
+      await zipFiles(exampleAbs, picked, path.join(DOWNLOADS_DIR, platformZipBasenameFor(sec, lec, platform)), rootDir);
     }
   }
   return count;
 }
 
 /**
- * Office マクロ系の章の最初の節には、その節を始める状態（練習用ブック .xlsx だけ）の ZIP を作る。
- * 2 つ目以降の節は、前の節を終えた状態の ZIP が始める状態になる（sync-lectures.mjs の `./start.zip`）。
- */
-async function zipStart(lectureRel, isFirstInSection) {
-  if (!isFirstInSection) return null;
-  const { sec, lec } = parseLectureRel(lectureRel);
-  const exampleAbs = path.join(ROOT, ...exampleDirOf(lectureRel).split('/'));
-  if (await exists(path.join(exampleAbs, 'index.html'))) return null;
-  const files = (await walkFiles(exampleAbs, { ignoreDirs: IGNORE_DIRS, ignoreNames: IGNORE_NAMES })).filter(
-    (f) => f.startsWith('data/') && f.endsWith('.xlsx'),
-  );
-  if (files.length === 0) return null;
-  await zipFiles(exampleAbs, files, path.join(DOWNLOADS_DIR, startZipBasenameFor(sec, lec)), lec);
-  return files.length;
-}
-
-/**
  * example/assets/ があれば、その中身だけの ZIP を作る。無ければ null。
- * 学習者は game/ の隣に展開するだけで assets/ が揃う。
+ * 学習者は展開してできる assets/ を EXAMPLE_ZIP_ROOT のフォルダの中に置く（::assets の文がそう案内する）。
  */
 async function zipExampleAssets(lectureRel) {
   const { sec, lec } = parseLectureRel(lectureRel);
@@ -179,7 +165,26 @@ async function zipExampleAssets(lectureRel) {
 }
 
 // ---------------------------------------------------------------------------
-// B. 積み上げ方式
+// B. project 方式
+// ---------------------------------------------------------------------------
+
+async function findProjectLectures(exclude) {
+  // project 方式の目印（libs/lectures.mjs の PROJECT_MARKERS）を持つ sections/<sec>/<lec> のうち、
+  // example 方式で出したものを除く。
+  return listProjectLectures().filter((d) => !exclude.has(d));
+}
+
+function zipProject(lectureRel, files) {
+  const { sec, lec } = parseLectureRel(lectureRel);
+  const outPath = path.join(DOWNLOADS_DIR, zipBasenameFor(sec, lec));
+  const included = files
+    .map((fileRel) => path.posix.relative(lectureRel, fileRel))
+    .filter((rel) => !isLectureAsset(rel));
+  return zipFiles(path.join(ROOT, ...lectureRel.split('/')), included, outPath, zipRootFor(sec, lec));
+}
+
+// ---------------------------------------------------------------------------
+// C. 積み上げ方式（handson/）
 // ---------------------------------------------------------------------------
 
 async function findHandsonLectures() {
@@ -219,20 +224,31 @@ async function main() {
   await mkdir(DOWNLOADS_DIR, { recursive: true });
 
   const exampleLectures = await findExampleLectures();
-  const seenSections = new Set();
   for (const lectureRel of exampleLectures) {
     const { sec, lec } = parseLectureRel(lectureRel);
     const count = await zipExample(lectureRel);
-    const startCount = await zipStart(lectureRel, !seenSections.has(sec));
-    seenSections.add(sec);
-    if (startCount !== null) {
-      console.log(`[build-downloads] ${lectureRel}/example/data -> site/public/downloads/${startZipBasenameFor(sec, lec)} (${startCount} files)`);
-    }
     console.log(`[build-downloads] ${lectureRel}/example -> site/public/downloads/${zipBasenameFor(sec, lec)} (${count} files)`);
     const assetCount = await zipExampleAssets(lectureRel);
     if (assetCount !== null) {
       console.log(`[build-downloads] ${lectureRel}/example/assets -> site/public/downloads/${assetsZipBasenameFor(sec, lec)} (${assetCount} files)`);
     }
+  }
+
+  // example 方式で出したレクチャーは project 方式で二重に出さない。
+  const projectLectures = await findProjectLectures(new Set(exampleLectures));
+  for (const lectureRel of projectLectures) {
+    const { sec, lec } = parseLectureRel(lectureRel);
+    // git 管理外（init 前）だと ls-files が失敗する。project 方式は git の追跡が前提なので、
+    // そのときは警告して飛ばす（example 方式・Office マクロ系は git が無くても配れる）。
+    let files;
+    try {
+      files = await lsProjectFiles(ROOT, lectureRel);
+    } catch {
+      console.warn(`[build-downloads] not a git repository; skipping ${lectureRel}`);
+      continue;
+    }
+    const count = await zipProject(lectureRel, files);
+    console.log(`[build-downloads] ${lectureRel} -> site/public/downloads/${zipBasenameFor(sec, lec)} (${count}/${files.length} files)`);
   }
 
   const handsonLectures = await findHandsonLectures();
@@ -245,8 +261,8 @@ async function main() {
     }
   }
 
-  if (exampleLectures.length === 0 && handsonLectures.length === 0) {
-    console.warn('[build-downloads] no lectures found (sections/*/*/example/ or sections/*/*/handson/)');
+  if (exampleLectures.length === 0 && projectLectures.length === 0 && handsonLectures.length === 0) {
+    console.warn('[build-downloads] no lectures found (sections/*/*/example/, sections/*/*/handson/, or sections/*/*/ with package.json / compose.yaml / apps)');
   }
 
   console.log('[build-downloads] done');
