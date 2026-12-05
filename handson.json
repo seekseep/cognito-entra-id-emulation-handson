@@ -1,7 +1,9 @@
 {
   "title": "Podman + Floci で Cognito 認証を練習する",
   "description": "Cognito・外部 IdP・Entra ID の認証を、Podman 上のエミュレータで手を動かして学ぶ",
-  "category": "security",
+  "category": "system",
+  "level": 3,
+  "audience": "Cognito や Entra ID の認証を、本番環境を使わずに試したい人",
   "tags": [],
   "publishedAt": "2026-11-16",
   "visibility": "public",
