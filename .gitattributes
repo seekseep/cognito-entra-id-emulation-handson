@@ -1,0 +1,3 @@
+# 改行は LF にそろえる。Windows（core.autocrlf=true）でも作業ツリーを LF にして、
+# site/scripts/build-snapshots.mjs が LF で書き出す sections/**/handson/ が「変更あり」にならないようにする
+* text=auto eol=lf
